@@ -60,9 +60,10 @@ final class ShotActions {
         }
     }
 
-    func openMarkup(_ record: ShotRecord, sourceFrame: NSRect, window: NSWindow?, image: CGImage?) {
-        guard let url = existing(record) else { return }
-        markup.present(url: url, sourceFrame: sourceFrame, window: window, image: image) { [weak self] in
+    func openMarkup(_ record: ShotRecord, sourceFrame: NSRect, window: NSWindow?, image: CGImage?,
+                    onFinish: @escaping () -> Void) {
+        guard let url = existing(record) else { return onFinish() }
+        markup.present(url: url, sourceFrame: sourceFrame, window: window, image: image, onFinish: onFinish) { [weak self] in
             self?.openInPreview(record)
         } onSavedCopy: { [weak self] copyURL in
             self?.hangEditedCopy(at: copyURL)
@@ -148,6 +149,7 @@ final class MarkupPresenter: NSObject, NSSharingServiceDelegate {
     private var transitionImage: NSImage?
     private var originalURL: URL?
     private var onSavedCopy: ((URL) -> Void)?
+    private var onFinish: (() -> Void)?
     private var fallback: (() -> Void)?
     private var service: NSSharingService?
 
@@ -155,10 +157,11 @@ final class MarkupPresenter: NSObject, NSSharingServiceDelegate {
 
     func present(
         url: URL, sourceFrame: NSRect, window: NSWindow?, image: CGImage?,
-        fallback: @escaping () -> Void, onSavedCopy: @escaping (URL) -> Void
+        onFinish: @escaping () -> Void, fallback: @escaping () -> Void, onSavedCopy: @escaping (URL) -> Void
     ) {
         guard let service = NSSharingService(named: Self.serviceName), service.canPerform(withItems: [url]) else {
             Log.actions.info("Markup service unavailable, opening Preview")
+            onFinish()
             fallback()
             return
         }
@@ -167,6 +170,7 @@ final class MarkupPresenter: NSObject, NSSharingServiceDelegate {
         transitionImage = image.map { NSImage(cgImage: $0, size: sourceFrame.size) }
         originalURL = url
         self.onSavedCopy = onSavedCopy
+        self.onFinish = onFinish
         self.fallback = fallback
         self.service = service
         service.delegate = self
@@ -193,6 +197,7 @@ final class MarkupPresenter: NSObject, NSSharingServiceDelegate {
     }
 
     func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) {
+        guard sharingService === service else { return }
         // Markup normally saves into the original file (we notice that through FSEvents).
         // If it hands back a separate result instead, keep it as a new file next to the original.
         for item in items {
@@ -203,12 +208,27 @@ final class MarkupPresenter: NSObject, NSSharingServiceDelegate {
                 writeAlongside(data: png)
             }
         }
+        finish()
+    }
+
+    private func finish() {
+        let completion = onFinish
+        service?.delegate = nil
         service = nil
+        originalURL = nil
+        transitionImage = nil
+        sourceWindow = nil
+        onSavedCopy = nil
+        fallback = nil
+        onFinish = nil
+        completion?()
     }
 
     func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: Error) {
+        guard sharingService === service else { return }
         let nsError = error as NSError
-        service = nil
+        let fallback = self.fallback
+        finish()
         // Cancelling is reported as a failure; only fall back on real errors.
         if nsError.domain == NSCocoaErrorDomain, nsError.code == NSUserCancelledError { return }
         Log.actions.error("Markup failed: \(error.localizedDescription, privacy: .public)")

@@ -8,8 +8,8 @@ final class LineController: LineCanvasDelegate {
         case hover = 0
         /// Shown because a screenshot arrived; hides after a few seconds.
         case newShot = 1
-        /// Shown from the menu or shortcut; stays until hidden the same way.
-        case pinned = 2
+        /// Shown from the menu or shortcut; uses the configured auto-hide delay.
+        case manual = 2
         static func < (a: Reason, b: Reason) -> Bool { a.rawValue < b.rawValue }
     }
 
@@ -21,11 +21,12 @@ final class LineController: LineCanvasDelegate {
     private let thumbnails: ThumbnailLoader
 
     private(set) var isVisible = false
-    private(set) var reason: Reason = .pinned
+    private(set) var reason: Reason = .manual
     private var screen: NSScreen?
     private var hideTask: Task<Void, Never>?
     private var dwellTask: Task<Void, Never>?
     private var monitors: [Any] = []
+    private var editingMarkup = false
     private var pointerInside = false
     private var lastPointer = NSPoint.zero
     private(set) var interactions = 0
@@ -66,10 +67,11 @@ final class LineController: LineCanvasDelegate {
     // MARK: Public
 
     func toggle() {
-        if isVisible { hide() } else { show(reason: .pinned) }
+        if isVisible { hide() } else { show(reason: .manual) }
     }
 
     func show(reason: Reason, on target: NSScreen? = nil) {
+        guard !editingMarkup else { return }
         hideTask?.cancel()
         dwellTask?.cancel()
         dwellTask = nil
@@ -78,11 +80,13 @@ final class LineController: LineCanvasDelegate {
         if isVisible {
             if reason > self.reason { self.reason = reason }
             if target != screen { place(on: target) }
+            updatePointer(NSEvent.mouseLocation)
             scheduleHideIfNeeded(afterShow: true)
             return
         }
         self.reason = reason
         place(on: target)
+        lineView.isHidden = false
         lineView.prepareForShow()
         panel.ignoresMouseEvents = true
         panel.orderFrontRegardless()
@@ -103,7 +107,7 @@ final class LineController: LineCanvasDelegate {
         lineView.prepareForHide()
         lineView.canvas.animateOut { [weak self] in
             guard let self, !self.isVisible else { return }
-            self.panel.orderOut(nil)
+            if !self.editingMarkup { self.panel.orderOut(nil) }
             self.lineView.canvas.resetTransientAnimations()
         }
         onVisibilityChanged?(false)
@@ -178,6 +182,10 @@ final class LineController: LineCanvasDelegate {
         } else {
             canvas.updateMetrics(LineMetrics(maxCardWidth: prefs.thumbnailSize.maxWidth))
         }
+        if isVisible {
+            updatePointer(NSEvent.mouseLocation)
+            scheduleHideIfNeeded(afterShow: true)
+        }
     }
 
     // MARK: Pointer
@@ -192,12 +200,17 @@ final class LineController: LineCanvasDelegate {
             MainActor.assumeIsolated { self?.updatePointer(NSEvent.mouseLocation) }
             return event
         }) { monitors.append(local) }
+        // A release delivered to another application never reaches the canvas.
+        if let release = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp, handler: { [weak self] _ in
+            MainActor.assumeIsolated { self?.lineView.canvas.cancelPendingPress() }
+        }) { monitors.append(release) }
         if let clicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
             MainActor.assumeIsolated { self?.clickedElsewhere() }
         }) { monitors.append(clicks) }
     }
 
     func updatePointer(_ point: NSPoint) {
+        guard !editingMarkup else { return }
         let deltaX = point.x - lastPointer.x
         lastPointer = point
         guard isVisible else {
@@ -264,20 +277,19 @@ final class LineController: LineCanvasDelegate {
     }
 
     private func clickedElsewhere() {
-        guard isVisible, reason != .pinned, interactions == 0 else { return }
+        guard isVisible, interactions == 0 else { return }
         hide()
     }
 
     private func scheduleHideIfNeeded(afterShow: Bool) {
         hideTask?.cancel()
-        guard isVisible, reason != .pinned, interactions == 0, !pointerInside else { return }
+        guard isVisible, interactions == 0, !pointerInside else { return }
         let delay: Double
         switch reason {
         case .hover: delay = afterShow ? 1.6 : 0.7
-        case .newShot:
+        case .newShot, .manual:
             guard prefs.autoHide else { return }
             delay = afterShow ? prefs.autoHideDelay : 1.4
-        case .pinned: return
         }
         hideTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
@@ -286,13 +298,33 @@ final class LineController: LineCanvasDelegate {
         }
     }
 
+    // Markup owns the source window until the sharing service finishes. Hide only
+    // its contents and pass clicks through, even if the exit animation completes.
+    func beginMarkup() -> Bool {
+        guard isVisible, !editingMarkup else { return false }
+        editingMarkup = true
+        lineView.isHidden = true
+        hide()
+        return true
+    }
+
+    func endMarkup() {
+        guard editingMarkup else { return }
+        panel.orderOut(nil)
+        editingMarkup = false
+    }
+
     // MARK: LineCanvasDelegate
 
     func canvas(_ canvas: LineCanvas, perform action: ShotAction, on record: ShotRecord, sourceFrame: NSRect, image: CGImage?) -> Bool {
         switch action {
         case .copy: return actions.copy(record)
         case .openInPreview: actions.openInPreview(record)
-        case .markup: actions.openMarkup(record, sourceFrame: sourceFrame, window: panel, image: image)
+        case .markup:
+            guard beginMarkup() else { return false }
+            actions.openMarkup(record, sourceFrame: sourceFrame, window: panel, image: image) { [weak self] in
+                self?.endMarkup()
+            }
         case .revealInFinder: actions.revealInFinder(record)
         case .saveCopy: withInteraction { actions.saveCopy(record) }
         case .unpin: actions.unpin(record)

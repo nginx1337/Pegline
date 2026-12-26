@@ -372,8 +372,7 @@ final class LineCanvas: NSView, NSDraggingSource, NSMenuDelegate {
             overlay?.hideInfo()
         }
         if pressed === node {
-            longPressTask?.cancel()
-            pressed = nil
+            endPress()
         }
         if draggingNode === node { draggingNode = nil }
         if animated, isOnScreen, motion != .off, node.isVisibleOnLine {
@@ -539,7 +538,7 @@ final class LineCanvas: NSView, NSDraggingSource, NSMenuDelegate {
     /// Plays before the panel is removed from the screen.
     func animateOut(completion: @escaping () -> Void) {
         isOnScreen = false
-        longPressTask?.cancel()
+        cancelPendingPress()
         if let hovered {
             hovered.setHovered(false, palette: palette, motion: motion)
             self.hovered = nil
@@ -644,7 +643,7 @@ final class LineCanvas: NSView, NSDraggingSource, NSMenuDelegate {
         delegate?.canvasInteractionBegan(self)
         guard event.clickCount == 1 else { return }
         longPressTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(550))
+            try? await Task.sleep(for: .milliseconds(450))
             guard !Task.isCancelled else { return }
             self?.firedLongPress()
         }
@@ -664,13 +663,16 @@ final class LineCanvas: NSView, NSDraggingSource, NSMenuDelegate {
         }
     }
 
+    func cancelPendingPress() {
+        if pressActive && !dragStarted { endPress() }
+    }
+
     private func firedLongPress() {
         guard let node = pressed, !dragStarted else { return }
         longPressFired = true
         node.setPressed(false, palette: palette, motion: motion)
         NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
-        overlay?.showFeedback("Открываю «Разметку»", symbol: "pencil.tip.crop.circle", for: node)
-        perform(.markup, on: node)
+        overlay?.showFeedback("Отпустите для разметки", symbol: "pencil.tip.crop.circle", for: node)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -688,10 +690,19 @@ final class LineCanvas: NSView, NSDraggingSource, NSMenuDelegate {
         let node = pressed
         let wasLongPress = longPressFired, wasDrag = dragStarted
         endPress()
-        guard let node, !wasLongPress, !wasDrag, nodes.contains(where: { $0 === node }) else { return }
+        guard let node, !wasDrag, nodes.contains(where: { $0 === node }) else { return }
+        // Let the initiating mouse gesture finish before presenting the editor.
+        if wasLongPress {
+            pendingCopy?.cancel()
+            perform(.markup, on: node)
+            return
+        }
         let point = convert(event.locationInWindow, from: nil)
         guard node.hitFrame.insetBy(dx: -4, dy: -4).contains(point) else { return }
-        if event.clickCount >= 2 {
+        if event.modifierFlags.contains(.option) {
+            pendingCopy?.cancel()
+            perform(.markup, on: node)
+        } else if event.clickCount >= 2 {
             pendingCopy?.cancel()
             overlay?.showFeedback("Открываю в «Просмотре»", symbol: "eye", for: node)
             perform(.openInPreview, on: node)

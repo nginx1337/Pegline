@@ -15,7 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Opening Pegline again (from Finder or Spotlight) shows the line.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        model?.line.show(reason: .pinned)
+        model?.line.show(reason: .manual)
         return false
     }
 

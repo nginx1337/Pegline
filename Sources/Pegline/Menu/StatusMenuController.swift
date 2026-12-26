@@ -116,7 +116,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         menu.addItem(hint)
         if shots.count > 8 {
             menu.addItem(ActionMenuItem("Все снимки на верёвке (\(shots.count))", symbol: "rectangle.stack") { [weak self] in
-                self?.model.line.show(reason: .pinned)
+                self?.model.line.show(reason: .manual)
             })
         }
         let clear = ActionMenuItem("Убрать все снимки с верёвки", symbol: "pin.slash") { [weak self] in

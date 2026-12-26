@@ -45,7 +45,7 @@ enum SelfTest {
             check(writer.writableTypes(for: pb).contains(.fileURL), "drag writer offers file URL")
 
             // Panel.
-            line.show(reason: .pinned)
+            line.show(reason: .manual)
             await wait(0.9)
             let panel = line.panel
             check(panel.isVisible, "panel visible")
@@ -83,6 +83,20 @@ enum SelfTest {
                 check(canvas.scrollOffset == 0, "page left back to start")
             }
 
+            // Simulate the lifetime of a sharing service without opening a real editor.
+            check(line.beginMarkup(), "markup starts")
+            line.updatePointer(.zero)
+            line.toggle()
+            await wait(0.9)
+            check(!line.isVisible && line.lineView.isHidden, "line stays hidden while editing")
+            check(panel.isVisible && panel.ignoresMouseEvents, "markup source survives and passes clicks through")
+            check(!line.beginMarkup(), "no overlapping markup sessions")
+            line.endMarkup()
+            check(!panel.isVisible, "source released after markup")
+            line.show(reason: .manual)
+            await wait(0.6)
+            check(!line.lineView.isHidden, "line usable again after markup")
+
             // Markup availability.
             print("INFO markup service available: \(MarkupPresenter.isAvailable)")
 
@@ -94,7 +108,7 @@ enum SelfTest {
             }
 
             // Mouse handling with synthesized events.
-            func mouse(_ type: NSEvent.EventType, _ point: NSPoint, clicks: Int) -> NSEvent {
+            @MainActor func mouse(_ type: NSEvent.EventType, _ point: NSPoint, clicks: Int) -> NSEvent {
                 NSEvent.mouseEvent(
                     with: type, location: line.lineView.convert(point, to: nil), modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
