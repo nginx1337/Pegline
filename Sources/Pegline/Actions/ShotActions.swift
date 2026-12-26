@@ -60,10 +60,9 @@ final class ShotActions {
         }
     }
 
-    func openMarkup(_ record: ShotRecord, sourceFrame: NSRect, window: NSWindow?, image: CGImage?,
-                    onFinish: @escaping () -> Void) {
-        guard let url = existing(record) else { return onFinish() }
-        markup.present(url: url, sourceFrame: sourceFrame, window: window, image: image, onFinish: onFinish) { [weak self] in
+    func openMarkup(_ record: ShotRecord, sourceFrame: NSRect, image: CGImage?) {
+        guard let url = existing(record) else { return }
+        markup.present(url: url, sourceFrame: sourceFrame, image: image) { [weak self] in
             self?.openInPreview(record)
         } onSavedCopy: { [weak self] copyURL in
             self?.hangEditedCopy(at: copyURL)
@@ -145,37 +144,53 @@ final class ShotActions {
 final class MarkupPresenter: NSObject, NSSharingServiceDelegate {
     private static let serviceName = NSSharingService.Name("com.apple.MarkupUI.Markup")
     private var sourceFrame: NSRect = .zero
-    private weak var sourceWindow: NSWindow?
+    private var sourceWindow: NSPanel?
     private var transitionImage: NSImage?
     private var originalURL: URL?
     private var onSavedCopy: ((URL) -> Void)?
-    private var onFinish: (() -> Void)?
     private var fallback: (() -> Void)?
     private var service: NSSharingService?
 
     static var isAvailable: Bool { NSSharingService(named: serviceName) != nil }
 
     func present(
-        url: URL, sourceFrame: NSRect, window: NSWindow?, image: CGImage?,
-        onFinish: @escaping () -> Void, fallback: @escaping () -> Void, onSavedCopy: @escaping (URL) -> Void
+        url: URL, sourceFrame: NSRect, image: CGImage?,
+        fallback: @escaping () -> Void, onSavedCopy: @escaping (URL) -> Void
     ) {
+        // A dismissed extension may never report completion. Retire that session
+        // on the next explicit edit, never on a timer while the user is drawing.
+        finish()
         guard let service = NSSharingService(named: Self.serviceName), service.canPerform(withItems: [url]) else {
             Log.actions.info("Markup service unavailable, opening Preview")
-            onFinish()
             fallback()
             return
         }
         self.sourceFrame = sourceFrame
-        sourceWindow = window
+        sourceWindow = Self.makeSourceWindow(at: sourceFrame)
         transitionImage = image.map { NSImage(cgImage: $0, size: sourceFrame.size) }
         originalURL = url
         self.onSavedCopy = onSavedCopy
-        self.onFinish = onFinish
         self.fallback = fallback
         self.service = service
         service.delegate = self
         NSApp.activate()
         service.perform(withItems: [url])
+    }
+
+    /// Keep the sharing service independent of the line's visibility and mouse handling.
+    static func makeSourceWindow(at frame: NSRect) -> NSPanel {
+        let window = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                             backing: .buffered, defer: false)
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.hidesOnDeactivate = false
+        window.collectionBehavior = [.fullScreenAuxiliary, .transient, .ignoresCycle]
+        window.animationBehavior = .none
+        window.isReleasedWhenClosed = false
+        window.orderFrontRegardless()
+        return window
     }
 
     func sharingService(_ sharingService: NSSharingService, sourceFrameOnScreenForShareItem item: Any) -> NSRect {
@@ -212,16 +227,14 @@ final class MarkupPresenter: NSObject, NSSharingServiceDelegate {
     }
 
     private func finish() {
-        let completion = onFinish
         service?.delegate = nil
         service = nil
         originalURL = nil
         transitionImage = nil
+        sourceWindow?.orderOut(nil)
         sourceWindow = nil
         onSavedCopy = nil
         fallback = nil
-        onFinish = nil
-        completion?()
     }
 
     func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: Error) {

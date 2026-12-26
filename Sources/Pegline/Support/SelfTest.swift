@@ -83,19 +83,17 @@ enum SelfTest {
                 check(canvas.scrollOffset == 0, "page left back to start")
             }
 
-            // Simulate the lifetime of a sharing service without opening a real editor.
-            check(line.beginMarkup(), "markup starts")
-            line.updatePointer(.zero)
-            line.toggle()
+            // Simulate an extension that never calls back, then finishes late.
+            let source = MarkupPresenter.makeSourceWindow(at: panel.frame)
+            line.hide()
             await wait(0.9)
-            check(!line.isVisible && line.lineView.isHidden, "line stays hidden while editing")
-            check(panel.isVisible && panel.ignoresMouseEvents, "markup source survives and passes clicks through")
-            check(!line.beginMarkup(), "no overlapping markup sessions")
-            line.endMarkup()
-            check(!panel.isVisible, "source released after markup")
-            line.show(reason: .manual)
-            await wait(0.6)
-            check(!line.lineView.isHidden, "line usable again after markup")
+            check(!panel.isVisible && source.isVisible && source.ignoresMouseEvents,
+                  "hiding the line leaves the independent editor source visible")
+            line.toggle()
+            check(line.isVisible && panel.isVisible, "reopen without a service callback")
+            source.orderOut(nil)
+            await wait(0.5)
+            check(line.isVisible && panel.isVisible, "late completion leaves the reopened line visible")
 
             // Markup availability.
             print("INFO markup service available: \(MarkupPresenter.isAvailable)")
