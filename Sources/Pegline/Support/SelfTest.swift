@@ -45,7 +45,7 @@ enum SelfTest {
             check(writer.writableTypes(for: pb).contains(.fileURL), "drag writer offers file URL")
 
             // Panel.
-            line.show(reason: .pinned)
+            line.show(reason: .manual)
             await wait(0.9)
             let panel = line.panel
             check(panel.isVisible, "panel visible")
@@ -83,6 +83,18 @@ enum SelfTest {
                 check(canvas.scrollOffset == 0, "page left back to start")
             }
 
+            // Simulate an extension that never calls back, then finishes late.
+            let source = MarkupPresenter.makeSourceWindow(at: panel.frame)
+            line.hide()
+            await wait(0.9)
+            check(!panel.isVisible && source.isVisible && source.ignoresMouseEvents,
+                  "hiding the line leaves the independent editor source visible")
+            line.toggle()
+            check(line.isVisible && panel.isVisible, "reopen without a service callback")
+            source.orderOut(nil)
+            await wait(0.5)
+            check(line.isVisible && panel.isVisible, "late completion leaves the reopened line visible")
+
             // Markup availability.
             print("INFO markup service available: \(MarkupPresenter.isAvailable)")
 
@@ -94,7 +106,7 @@ enum SelfTest {
             }
 
             // Mouse handling with synthesized events.
-            func mouse(_ type: NSEvent.EventType, _ point: NSPoint, clicks: Int) -> NSEvent {
+            @MainActor func mouse(_ type: NSEvent.EventType, _ point: NSPoint, clicks: Int) -> NSEvent {
                 NSEvent.mouseEvent(
                     with: type, location: line.lineView.convert(point, to: nil), modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
